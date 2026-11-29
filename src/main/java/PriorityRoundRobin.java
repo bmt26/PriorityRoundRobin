@@ -84,11 +84,21 @@ public class PriorityRoundRobin {
 		ProcessQueue ExitQueue = new ProcessQueue();
 		Process RunningProcess = null;
 		
+		int processNum = 100;
+		
 		// Store all processes so their signal counts can be printed
-		Process[] allProcesses = new Process[100];
+		Process[] allProcesses = new Process[processNum];
+		
+		// Store process analytics data
+		int[] processFirstRunTimes = new int[processNum];
+		int[] processExitTimes = new int[processNum];
+		int[] processIOTimes = new int[processNum];
+		int[] processWaitingTimes = new int[processNum];
+		int[] processResponseTimes = new int[processNum];
+		int[] processTurnAroundTimes = new int[processNum];
 
 		// Store Gantt Chart segments
-		GanttSegment[] ganttSegments = new GanttSegment[400];
+		GanttSegment[] ganttSegments = new GanttSegment[processNum*2];
 		int ganttCount = 0;
 		int time = 0;
 		int timeQuantum = 4;
@@ -101,27 +111,41 @@ public class PriorityRoundRobin {
 		for (int i = 0; i < processes.length; i++)
 			allProcesses[i] = processes[i];
 		
+		// Insert processes into queues at their arrival time for the start time
+		for (int i = 0; i < processes.length; i++) {
+			if (processStartTimes[i] == 0) {
+				ReadyQueue.enqueue(processes[i]);
+				arrivedCount++;
+			}
+		}
+		
+		// Unblock processes if any at start into ready queue at their unblock time
+		BlockedQueue.unblock(0, ReadyQueue);
+		
+		// --- PROCESSING ---
+		
 		// Processing of processes
 		while (arrivedCount < processes.length ||
 				ReadyQueue.size() != 0 ||
 				RunningProcess != null ||
 				BlockedQueue.size() != 0) {
 			
-			// Insert processes into queues at their arrival time
-			for (int i = 0; i < processes.length; i++) {
-				if (processStartTimes[i] == time) {
-					ReadyQueue.enqueue(processes[i]);
-					arrivedCount++;
-				}
-			}
-			
-			// Unblock processes into ready queue at their unblock time
-			BlockedQueue.unblock(time, ReadyQueue);
-			// TODO: Probably need to implement a catch for programs that come back with no remaining burst
 			// Dispatch next highest priority process if CPU is idle
-			if (RunningProcess == null && ReadyQueue.size() != 0) {
+			while (RunningProcess == null && ReadyQueue.size() != 0) {
 				RunningProcess = ReadyQueue.firstMax();
 				currTimeSlice = 0;
+				
+				// Check if process is null or completed
+				if (RunningProcess != null && RunningProcess.getBurst() == 0) {
+					// Dequeue process and set to null
+					ganttSegments[ganttCount] = new GanttSegment(RunningProcess, time, time);
+					processExitTimes[RunningProcess.getProcessID()-1] = time;
+					ExitQueue.enqueue(RunningProcess);
+					ganttCount++;
+					RunningProcess = null;
+					currTimeSlice = 0;
+					
+				}
 			}
 			
 			// Deliver signal at start of tick every third tick, not counting t = 0
@@ -130,10 +154,13 @@ public class PriorityRoundRobin {
 					time % signalInterval == 0) {
 				RunningProcess.signal();
 			}
-						
+				
 			// Execute 1 tick
 			if (RunningProcess != null) {
 				// Decrease burst and check if a new process should be forked
+				if (RunningProcess.getBurst() == RunningProcess.getBurstInit()) {
+					processFirstRunTimes[RunningProcess.getProcessID()-1] = time;
+				}
 				if (RunningProcess.decreaseBurst()) {
 					processCount++;
 					Process newProcess = RunningProcess.fork(processCount);
@@ -145,20 +172,6 @@ public class PriorityRoundRobin {
 				currTimeSlice++;
 				// If current running process is the process of the last added Gantt segment, and end time is not exceeded
 				// postpone Gantt segment end time
-				if (ganttCount == 34) {
-					System.out.println("Hi");
-					// Print Gantt Chart
-					System.out.println("GANTT CHART");
-					for (int i = 0; i < ganttCount; i++) {
-						GanttSegment segment = ganttSegments[i];
-						System.out.printf("[%-3d- %-2d] Burst %-3d P%-3d(%s)%n", segment.getStartTime(),
-								segment.getEndTime(),
-								segment.getProcess().getBurst(),
-								segment.getProcess().getProcessID(),
-								segment.getProcess().getClass().getSimpleName());
-					}
-					System.out.println(RunningProcess.getBurst());
-				}
 				if (ganttCount > 0 &&
 						ganttSegments[ganttCount - 1].getProcess().getProcessID() == RunningProcess.getProcessID() &&
 						ganttSegments[ganttCount - 1].getEndTime() == time &&
@@ -179,17 +192,29 @@ public class PriorityRoundRobin {
 				// If I/O interrupt time matches current time
 				if (time == ioInterrupts[i][0]) {
 					// Set unblock time, and block current running process
+					processIOTimes[RunningProcess.getProcessID()-1] += ioInterrupts[i][1];
 					RunningProcess.setUnblockTime(time+ioInterrupts[i][1]);
-					System.out.println("Unblock Time: " + RunningProcess.getUnblockTime());
-					System.out.println("Time: " + time);
 					BlockedQueue.enqueue(RunningProcess);
 					RunningProcess = null;
 				}
 			}
 			
+			// Insert processes into queues at their arrival time
+			for (int i = 0; i < processes.length; i++) {
+				if (processStartTimes[i] == time) {
+					ReadyQueue.enqueue(processes[i]);
+					arrivedCount++;
+				}
+			}
+			
+			// Unblock processes into ready queue at their unblock time
+			BlockedQueue.unblock(time, ReadyQueue);
+			
 			// Check if process is null or completed
 			if (RunningProcess != null && RunningProcess.getBurst() == 0) {
 				// Dequeue process and set to null
+
+				processExitTimes[RunningProcess.getProcessID()-1] = time;
 				ExitQueue.enqueue(RunningProcess);
 				RunningProcess = null;
 				currTimeSlice = 0;
@@ -218,14 +243,33 @@ public class PriorityRoundRobin {
 			}
 		}
 		
+		// --- PRINTING ---
+		
 		// Print Gantt Chart
 		System.out.println("GANTT CHART");
 		for (int i = 0; i < ganttCount; i++) {
 			GanttSegment segment = ganttSegments[i];
-			System.out.printf("[%-3d- %-2d] P%-3d(%s)%n", segment.getStartTime(),
+			System.out.printf("[%-3d- %-2d] P%-3d(%s)%n",
+					segment.getStartTime(),
 					segment.getEndTime(),
 					segment.getProcess().getProcessID(),
 					segment.getProcess().getClass().getSimpleName());
+		}
+		
+		// Print Process Analysis Times
+		System.out.println("\nPROCESS ANALYSIS TIMES");
+		System.out.println("PID | Waiting Time | Response Time | Turn-Around Time");
+		for (int i = 0; i < processCount; i++) {
+			Process tempProcess = allProcesses[i];
+			processResponseTimes[i] = processFirstRunTimes[i] - processStartTimes[i];
+			processTurnAroundTimes[i] = processExitTimes[i] - processStartTimes[i];
+			processWaitingTimes[i] = processTurnAroundTimes[i] - tempProcess.getBurstInit() - processIOTimes[i];
+			
+			System.out.printf("P%-3d| %-13d| %-14d| %d%n", 
+					tempProcess.getProcessID(),
+					processWaitingTimes[i],
+					processResponseTimes[i],
+					processTurnAroundTimes[i]);
 		}
 		
 		/*
@@ -258,6 +302,7 @@ abstract class Process {
 	// Variable Declaration
 	private final int processID;
 	private final int priority;
+	private final int burstInit;
 	private int burst;
 	// Variable Initialization
 	private int signalCount= 0;
@@ -267,6 +312,7 @@ abstract class Process {
 	Process(int processID, int priority, int burst) {
 		this.processID = processID;
 		this.priority = priority;
+		this.burstInit = burst;
 		this.burst = burst;
 	}
 	
@@ -279,6 +325,11 @@ abstract class Process {
 	protected int getPriority() {
 		return this.priority;
 	}
+	
+	// Return this Process' Remaining Burst
+		protected int getBurstInit() {
+			return this.burstInit;
+		}
 	
 	// Return this Process' Remaining Burst
 	protected int getBurst() {
