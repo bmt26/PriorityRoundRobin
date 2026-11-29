@@ -80,6 +80,7 @@ public class PriorityRoundRobin {
 		
 		// Create Queues
 		ProcessQueue ReadyQueue = new ProcessQueue();
+		ProcessQueue BlockedQueue = new ProcessQueue();
 		ProcessQueue ExitQueue = new ProcessQueue();
 		Process RunningProcess = null;
 		
@@ -87,7 +88,7 @@ public class PriorityRoundRobin {
 		Process[] allProcesses = new Process[100];
 
 		// Store Gantt Chart segments
-		GanttSegment[] ganttSegments = new GanttSegment[200];
+		GanttSegment[] ganttSegments = new GanttSegment[400];
 		int ganttCount = 0;
 		int time = 0;
 		int timeQuantum = 4;
@@ -103,7 +104,8 @@ public class PriorityRoundRobin {
 		// Processing of processes
 		while (arrivedCount < processes.length ||
 				ReadyQueue.size() != 0 ||
-				RunningProcess != null) {
+				RunningProcess != null ||
+				BlockedQueue.size() != 0) {
 			
 			// Insert processes into queues at their arrival time
 			for (int i = 0; i < processes.length; i++) {
@@ -113,6 +115,9 @@ public class PriorityRoundRobin {
 				}
 			}
 			
+			// Unblock processes into ready queue at their unblock time
+			BlockedQueue.unblock(time, ReadyQueue);
+			// TODO: Probably need to implement a catch for programs that come back with no remaining burst
 			// Dispatch next highest priority process if CPU is idle
 			if (RunningProcess == null && ReadyQueue.size() != 0) {
 				RunningProcess = ReadyQueue.firstMax();
@@ -125,7 +130,7 @@ public class PriorityRoundRobin {
 					time % signalInterval == 0) {
 				RunningProcess.signal();
 			}
-			
+						
 			// Execute 1 tick
 			if (RunningProcess != null) {
 				// Decrease burst and check if a new process should be forked
@@ -140,6 +145,20 @@ public class PriorityRoundRobin {
 				currTimeSlice++;
 				// If current running process is the process of the last added Gantt segment, and end time is not exceeded
 				// postpone Gantt segment end time
+				if (ganttCount == 34) {
+					System.out.println("Hi");
+					// Print Gantt Chart
+					System.out.println("GANTT CHART");
+					for (int i = 0; i < ganttCount; i++) {
+						GanttSegment segment = ganttSegments[i];
+						System.out.printf("[%-3d- %-2d] Burst %-3d P%-3d(%s)%n", segment.getStartTime(),
+								segment.getEndTime(),
+								segment.getProcess().getBurst(),
+								segment.getProcess().getProcessID(),
+								segment.getProcess().getClass().getSimpleName());
+					}
+					System.out.println(RunningProcess.getBurst());
+				}
 				if (ganttCount > 0 &&
 						ganttSegments[ganttCount - 1].getProcess().getProcessID() == RunningProcess.getProcessID() &&
 						ganttSegments[ganttCount - 1].getEndTime() == time &&
@@ -152,7 +171,21 @@ public class PriorityRoundRobin {
 					ganttCount++;
 				}
 			}
+			// Increment Time
 			time++;
+			
+			// Check if there is an upcoming I/O interrupt
+			for (int i = 0; i < ioInterrupts.length; i++) {
+				// If I/O interrupt time matches current time
+				if (time == ioInterrupts[i][0]) {
+					// Set unblock time, and block current running process
+					RunningProcess.setUnblockTime(time+ioInterrupts[i][1]);
+					System.out.println("Unblock Time: " + RunningProcess.getUnblockTime());
+					System.out.println("Time: " + time);
+					BlockedQueue.enqueue(RunningProcess);
+					RunningProcess = null;
+				}
+			}
 			
 			// Check if process is null or completed
 			if (RunningProcess != null && RunningProcess.getBurst() == 0) {
@@ -195,6 +228,7 @@ public class PriorityRoundRobin {
 					segment.getProcess().getClass().getSimpleName());
 		}
 		
+		/*
 		// Print Signal Counts
 		System.out.println("\nSIGNAL COUNTS");
 		System.out.println("PID    Type       Signals");
@@ -210,6 +244,7 @@ public class PriorityRoundRobin {
 		System.out.println("\nTotal signals: " + totalSignals);
 		System.out.println("Total execution time: " + time);
 		System.out.println("Total processes created: " + processCount);
+		*/
 	}
 }
 
@@ -226,6 +261,7 @@ abstract class Process {
 	private int burst;
 	// Variable Initialization
 	private int signalCount= 0;
+	private int unblockTime = 0;
     
 	// Process Constructor
 	Process(int processID, int priority, int burst) {
@@ -264,8 +300,21 @@ abstract class Process {
 	protected void signal() {
 		this.signalCount++;
 	}
+	
+	// Return this Process' Unblock Time
+	protected int getUnblockTime() {
+		return this.unblockTime;
+	}
+	
+	// Set this Process' Unblock Time
+	protected void setUnblockTime(int unblockTime) {
+		this.unblockTime = unblockTime;
+	}
+	
+	// Abstract process to fork new processes
 	protected abstract Process fork(int processID);
 	
+	// Process to print Process Data
 	protected void printProcess() {
 		System.out.printf("%d, %s, %d, %d, %d%n",
 				this.processID,
@@ -471,6 +520,7 @@ class ProcessQueue {
 			if (tempProcessNode.getProcess().getPriority() < priority)
 				// Return true
 				return true;
+			
 			// Get next node
 			tempProcessNode = tempProcessNode.getNext();
 		}
@@ -490,6 +540,9 @@ class ProcessQueue {
 			if (tempProcessNode.getProcess().getPriority() == priority)
 				// Return true
 				return true;
+			
+
+			// Get next node
 			tempProcessNode = tempProcessNode.getNext();
 		}
 		
@@ -554,6 +607,54 @@ class ProcessQueue {
 		
 		// No max found, return null
 		return null;
+	}
+	
+	// Remove all processes from blocked queue that are ready and enqueue into ready queue
+	protected void unblock(int time, ProcessQueue ReadyQueue) {
+		
+		// While front is not null and front process unblock time is current time
+		while (this.front != null && this.front.getProcess().getUnblockTime() <= time) {
+			// Enqueue Process into ready queue and dequeue from blocked process
+			ReadyQueue.enqueue(this.front.getProcess());
+			this.dequeue();
+		}
+
+		// Front node is last node
+		ProcessNode lastProcessNode = this.front;
+		// If last node is null, return
+		if (lastProcessNode == null) {
+			return;
+		}
+		
+		// While current node is not null
+		while (lastProcessNode.getNext() != null) {
+			// If current process should be unblocked
+			if (lastProcessNode.getNext().getProcess().getUnblockTime() <= time) {
+				// Enqueue current node's process
+				ReadyQueue.enqueue(lastProcessNode.getNext().getProcess());
+				
+				// If current node is last node
+				if (lastProcessNode.getNext().getNext() == null) {
+					// remove node from the end
+					lastProcessNode.setNext(null);
+					this.rear = lastProcessNode;
+				}
+				// Else if current node is in the middle of the list
+				else {
+					// Set last node's next to current nodes next
+					lastProcessNode.setNext(lastProcessNode.getNext().getNext());
+				}
+
+				// Decrease size
+				this.length--;
+			}
+			// If current process should not be unblocked
+			else {
+				// Get next node
+				lastProcessNode = lastProcessNode.getNext();
+			}
+			
+		}
 	}
 	
 	// Print the processes of the queue
